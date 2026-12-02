@@ -26,7 +26,8 @@ class DraftActionReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         if (action == ACTION_OPEN_BILL) {
             val key = intent.getStringExtra(EXTRA_SBN_KEY).orEmpty()
-            if (!SourceBillIntents.send(key)) openDrafts(context)
+            val draftId = intent.getStringExtra(EXTRA_DRAFT_ID).orEmpty()
+            if (!SourceBillIntents.send(key, draftId)) openDrafts(context)
             return
         }
         val draftId = intent.getStringExtra(EXTRA_DRAFT_ID) ?: return

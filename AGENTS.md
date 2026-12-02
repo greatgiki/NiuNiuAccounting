@@ -9,7 +9,7 @@
 - 构建：Gradle Kotlin DSL（`build.gradle.kts`、`app/build.gradle.kts`），KSP。
 - 数据库：Room 2.7.1，schema 版本 `WALLET_SCHEMA_VERSION = 6`（`app/src/main/java/com/example/localledger/data/local/database/WalletDatabase.kt`），已有 `MIGRATION_1_2` … `MIGRATION_5_6`。
 - DI：Hilt（dagger hilt-android 2.56.2，hilt-navigation-compose）。
-- compileSdk 35，minSdk 26，targetSdk 35；versionName `0.1`，versionCode `1`。
+- compileSdk 35，minSdk 26，targetSdk 35；versionName `0.1.1`，versionCode `2`。
 - 包名 / 源码根：`com.example.localledger` → `app/src/main/java/com/example/localledger/`。
 - 其他模块：`macrobenchmark/`（性能基准）；Compose 稳定性配置 `compose_stability.conf`。
 
@@ -47,9 +47,9 @@
 - **AI**：`domain/ai`（记账助手、账本问答、工具调用、文本脱敏 `LedgerTextRedactor`）、`data/ai`（`HttpAiProvider`、`AiCredentialStore`）、`ui/ai`。仅在本机直连用户自填 key 的 OpenAI / Anthropic 兼容接口，无自建后端。
 - **语音记账**：`ui/voice`、`domain/voice`。
 - **自动记账**（默认关闭，识别全部在本机）：
-  - 无障碍服务 `capture/PaymentAccessibilityService.kt`，仅监听微信、支付宝、云闪付（`res/xml/payment_accessibility_service.xml`）；页面解析 `domain/capture/PaymentScreenParser.kt`、`PaymentPageRules.kt`。
+  - 无障碍服务 `capture/PaymentAccessibilityService.kt`，仅监听微信、支付宝、云闪付（`res/xml/payment_accessibility_service.xml`），防抖带最大等待上限防止动画饥饿，支持多窗口扫描；页面解析 `domain/capture/PaymentScreenParser.kt`、`PaymentPageRules.kt`、`PaymentAmounts.kt`（支持合并拆分金额节点）；脱敏诊断 `capture/CaptureDiagnosticsStore.kt`。
   - 通知监听 `notification/PaymentNotificationListenerService.kt`、`NotificationCapturePipeline.kt`，解析 `domain/importing/PaymentNotificationParser.kt`。
-  - 金额被隐藏的通知（如“消费**元”）生成待补全草稿，提醒点开原通知后由页面识别补金额（`DraftRepository`、`notification/DraftNotifier.kt`、`SourceBillIntents.kt`）。
+  - 金额被隐藏或缺失的通知（如“消费**元”、“金额已隐藏”、“动账通知”）生成待补全草稿，提醒经 `notification/OpenSourceBillActivity.kt` 直接点开原通知（兼容 Android 12+）后由页面识别补金额（`DraftRepository`、`notification/DraftNotifier.kt`、`SourceBillIntents.kt`）。
   - 微信“微信支付 / 服务通知”交易消息：`domain/capture/WeChatServiceNotice.kt`。
   - 银行短信（需用户手动开启并授予权限）：`capture/BankSmsReceiver.kt`、`domain/capture/BankSmsParser.kt`。
   - 跨来源去重：`domain/capture/CaptureDedup.kt`，按金额、收支方向和 3 分钟窗口。

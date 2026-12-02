@@ -49,7 +49,9 @@ class DraftInboxViewModel @Inject constructor(
     val effects = MutableSharedFlow<DraftInboxEffect>(extraBufferCapacity = 1)
 
     val uiState: StateFlow<DraftInboxUiState> = appSession.state
-        .map { it.currentLedgerId }
+        .map { state ->
+            state.settings?.captureLedgerId?.takeIf { it.isNotBlank() } ?: state.currentLedgerId
+        }
         .flatMapLatest { ledgerId ->
             if (ledgerId == null) {
                 flowOf(DraftInboxUiState(ready = true))
@@ -114,7 +116,7 @@ class DraftInboxViewModel @Inject constructor(
 
     fun openBill(draft: PendingDraft) {
         viewModelScope.launch {
-            val opened = draft.sourceKey.isNotBlank() && SourceBillIntents.send(draft.sourceKey)
+            val opened = draft.sourceKey.isNotBlank() && SourceBillIntents.send(draft.sourceKey, draft.id)
             if (!opened) {
                 effects.emit(DraftInboxEffect.Message("打不开原来的账单，可以在这里补上金额"))
             }
@@ -154,7 +156,9 @@ class PendingDraftBadgeViewModel @Inject constructor(
     draftRepository: DraftRepository,
 ) : ViewModel() {
     val badge: StateFlow<PendingDraftBadge> = appSession.state
-        .map { it.currentLedgerId }
+        .map { state ->
+            state.settings?.captureLedgerId?.takeIf { it.isNotBlank() } ?: state.currentLedgerId
+        }
         .flatMapLatest { ledgerId ->
             if (ledgerId == null) {
                 flowOf(PendingDraftBadge())

@@ -28,6 +28,7 @@ import com.example.localledger.domain.repository.CategoryRepository
 import com.example.localledger.core.storage.SettingsStore
 import com.example.localledger.data.repository.MerchantCategoryBook
 import com.example.localledger.domain.repository.TransactionRepository
+import com.example.localledger.notification.BillFocus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.time.Clock
@@ -52,7 +53,7 @@ class CaptureBookkeeper @Inject constructor(
     private val transactionRepository: TransactionRepository,
     private val clock: Clock,
 ) {
-    suspend fun prepare(parsed: ParsedCapture, focusKey: String? = null): CaptureSheet? {
+    suspend fun prepare(parsed: ParsedCapture, focus: BillFocus? = null): CaptureSheet? {
         val settings = settingsStore.peek() ?: return null
         if (!settings.autoRecordEnabled) return null
         if (parsed.source == BillSource.WECHAT && !settings.wechatNotificationEnabled) return null
@@ -101,7 +102,7 @@ class CaptureBookkeeper @Inject constructor(
         val now = clock.millis()
         val prior = sightings(ledgerId, now)
         val hit = CaptureDedup.match(parsed.amountMinor, parsed.type, now, prior)
-        val filledId = fillAmountless(ledgerId, parsed, now, focusKey, likelyDuplicate = hit != null)
+        val filledId = fillAmountless(ledgerId, parsed, now, focus, likelyDuplicate = hit != null)
         if (hit?.place == SightPlace.TRANSACTION && filledId != null && hit.transactionId != null) {
             draftRepository.markMerged(filledId, hit.transactionId)
         }
@@ -151,6 +152,29 @@ class CaptureBookkeeper @Inject constructor(
                 keywordId == null &&
                 (categoryId == null || categoryId == otherId),
         )
+    }
+
+    suspend fun tryAutoBook(sheet: CaptureSheet): BookResult.Saved? {
+        val settings = settingsStore.peek() ?: return null
+        if (!settings.autoConfirmDrafts) return null
+        if (sheet.amountUncertain || sheet.amountMinor <= 0L) return null
+        if (sheet.duplicate == DuplicatePlace.TRANSACTION) return null
+        val accountId = sheet.accountId ?: return null
+        val ready = if (sheet.type == TransactionType.TRANSFER) {
+            !sheet.toAccountId.isNullOrBlank() && sheet.toAccountId != accountId
+        } else {
+            !sheet.categoryId.isNullOrBlank()
+        }
+        if (!ready) return null
+        val selection = CaptureSelection(
+            type = sheet.type,
+            amountMinor = sheet.amountMinor,
+            accountId = accountId,
+            toAccountId = sheet.toAccountId,
+            categoryId = sheet.categoryId,
+            categoryTouched = false,
+        )
+        return save(sheet, selection) as? BookResult.Saved
     }
 
     suspend fun save(sheet: CaptureSheet, selection: CaptureSelection): BookResult {
@@ -331,18 +355,29 @@ class CaptureBookkeeper @Inject constructor(
         ledgerId: String,
         parsed: ParsedCapture,
         now: Long,
-        focusKey: String?,
+        focus: BillFocus?,
         likelyDuplicate: Boolean,
     ): String? {
         val dao = databaseProvider.get().pendingDraftDao()
-        val focused = focusKey?.takeIf { it.isNotBlank() }?.let { key ->
-            dao.findBySbnKey(key).firstOrNull { row ->
+        val focusedById = focus?.draftId?.takeIf { it.isNotBlank() }?.let { draftId ->
+            dao.findById(draftId)?.takeIf { row ->
                 row.ledgerId == ledgerId &&
                     row.status == DraftStatus.PENDING &&
                     row.needsAmount
             }
         }
-        val id = focused?.id ?: run {
+        val focusedByKey = if (focusedById == null) {
+            focus?.sbnKey?.takeIf { it.isNotBlank() }?.let { key ->
+                dao.findBySbnKey(key).firstOrNull { row ->
+                    row.ledgerId == ledgerId &&
+                        row.status == DraftStatus.PENDING &&
+                        row.needsAmount
+                }
+            }
+        } else {
+            null
+        }
+        val id = (focusedById ?: focusedByKey)?.id ?: run {
             val since = minOf(now, parsed.occurredAt) - CaptureDedup.WINDOW_MILLIS
             val candidates = dao.listCreatedSince(ledgerId, since).mapNotNull { row ->
                 if (row.status != DraftStatus.PENDING || !row.needsAmount || row.type != parsed.type) {

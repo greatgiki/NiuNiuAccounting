@@ -3,6 +3,8 @@ package com.example.localledger.ui.importing
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.localledger.capture.CaptureCoordinator
+import com.example.localledger.capture.CaptureDiagnostic
+import com.example.localledger.capture.CaptureDiagnosticsStore
 import com.example.localledger.data.repository.describe
 import com.example.localledger.domain.capture.NamedChoice
 import com.example.localledger.domain.model.CategoryType
@@ -40,6 +42,7 @@ data class CaptureCatalog(
 class AutoRecordViewModel @Inject constructor(
     appSession: AppSession,
     private val diagnostics: NotificationDiagnosticsStore,
+    private val captureDiagnostics: CaptureDiagnosticsStore,
     private val pipeline: NotificationCapturePipeline,
     private val coordinator: CaptureCoordinator,
     ledgerRepository: LedgerRepository,
@@ -48,6 +51,8 @@ class AutoRecordViewModel @Inject constructor(
 ) : ViewModel() {
     val connected: StateFlow<Boolean> = NotificationListenerHealth.connected
     val recent: StateFlow<List<NotificationDiagnostic>> = diagnostics.recent
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val captureRecent: StateFlow<List<CaptureDiagnostic>> = captureDiagnostics.recent
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val lastTest = MutableStateFlow<String?>(null)
     val testMessage: StateFlow<String?> = lastTest.asStateFlow()
@@ -79,6 +84,10 @@ class AutoRecordViewModel @Inject constructor(
 
     fun clearDiagnostics() {
         viewModelScope.launch { diagnostics.clear() }
+    }
+
+    fun clearCaptureDiagnostics() {
+        viewModelScope.launch { captureDiagnostics.clear() }
     }
 
     fun simulate() {

@@ -14,10 +14,8 @@ internal class ScreenSnapshots {
     }
 
     private fun read(node: AccessibilityNodeInfo, depth: Int, budget: Budget): ScreenNode? {
-        if (budget.left <= 0 || depth > 14) return null
-        if (!budget.sawMarker && budget.visited >= 64) return null
+        if (budget.left <= 0 || depth > MAX_DEPTH) return null
         budget.left -= 1
-        budget.visited += 1
         val password = isPassword(node)
         val text = if (password) "" else safe { node.text?.toString() }.orEmpty()
         val description = if (password) "" else safe { node.contentDescription?.toString() }.orEmpty()
@@ -27,7 +25,6 @@ internal class ScreenSnapshots {
             val count = safe { node.childCount } ?: 0
             for (index in 0 until count) {
                 if (budget.left <= 0) break
-                if (!budget.sawMarker && budget.visited >= 64) break
                 val child = safe { node.getChild(index) } ?: continue
                 try {
                     read(child, depth + 1, budget)?.let { children += it }
@@ -75,13 +72,19 @@ internal class ScreenSnapshots {
     }
 
     private class Budget(
-        var left: Int = 280,
-        var visited: Int = 0,
+        var left: Int = MAX_NODES,
         var sawMarker: Boolean = false,
     )
 
     private companion object {
         const val TAG = "NiuNiuCapture"
-        val MARKERS = PaymentPageRules.successMarkers + PaymentPageRules.detailMarkers + listOf("支付", "付款", "收款", "转账", "退款")
+        const val MAX_DEPTH = 36
+        const val MAX_NODES = 2_000
+        val MARKERS = (
+            PaymentPageRules.successMarkers +
+                PaymentPageRules.detailMarkers +
+                PaymentPageRules.detailOkMarkers +
+                listOf("支付", "付款", "收款", "转账", "退款", "扣款", "扣费", "充值", "提现", "还款", "账单", "凭证", "服务通知", "消费")
+            ).distinct()
     }
 }

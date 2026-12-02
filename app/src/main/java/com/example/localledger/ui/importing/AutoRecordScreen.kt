@@ -48,8 +48,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import com.example.localledger.capture.CaptureDiagnostic
 import com.example.localledger.capture.isAccessibilityServiceEnabled
 import com.example.localledger.capture.openAccessibilitySettings
+import com.example.localledger.capture.openAppDetailsSettings
 import com.example.localledger.capture.openOverlaySettings
 import com.example.localledger.core.storage.AppSettings
 import com.example.localledger.domain.capture.NamedChoice
@@ -82,6 +84,7 @@ fun AutoRecordScreen(
     val scope = rememberCoroutineScope()
     val connected by viewModel.connected.collectAsStateWithLifecycle()
     val recent by viewModel.recent.collectAsStateWithLifecycle()
+    val captureRecent by viewModel.captureRecent.collectAsStateWithLifecycle()
     val testMessage by viewModel.testMessage.collectAsStateWithLifecycle()
     var accessibilityOn by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
     var overlayOn by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
@@ -247,6 +250,16 @@ fun AutoRecordScreen(
                         batteryUnrestricted,
                     )
                     TextButton(onClick = { context.openAccessibilitySettings() }) { Text("打开无障碍设置") }
+                    if (Build.VERSION.SDK_INT >= 33 && (!accessibilityOn || !listenerOn)) {
+                        TextButton(onClick = { context.openAppDetailsSettings() }) {
+                            Text("打开应用详情（Android 13+ 允许受限设置）")
+                        }
+                        Text(
+                            "Android 13～16 直接安装 APK 时，无障碍、通知使用权和短信权限可能被系统灰掉。请先点「打开应用详情」，再点右上角菜单选「允许受限设置」。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     TextButton(onClick = { context.openOverlaySettings() }) { Text("允许悬浮窗") }
                     if (!notificationsAllowed && Build.VERSION.SDK_INT >= 33) {
                         TextButton(onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
@@ -336,10 +349,10 @@ fun AutoRecordScreen(
                         onChecked = { value -> update { it.copy(keepAmountlessDrafts = value) } },
                     )
                     SettingSwitch(
-                        title = "通知可以直接记账",
-                        subtitle = "分类和账户都能匹配、金额齐全、且不是重复金额时直接记账",
+                        title = "金额明确时直接入账",
+                        subtitle = "页面、短信或通知识别到明确金额，且分类账户齐全、非重复时直接记账，不弹确认单",
                         checked = settings?.autoConfirmDrafts == true,
-                        enabled = enabled && settings?.notificationFallbackEnabled != false,
+                        enabled = enabled,
                         onChecked = { value -> update { it.copy(autoConfirmDrafts = value) } },
                     )
                     TextButton(onClick = {
@@ -360,6 +373,34 @@ fun AutoRecordScreen(
                         recent.forEach { item ->
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                             DiagnosticRow(item, zone)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("页面与短信最近识别", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "仅记录命中或未命中的原因，不保存任何页面原文、商家或金额，方便排查为什么没有弹出确认。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = viewModel::clearCaptureDiagnostics,
+                        enabled = captureRecent.isNotEmpty(),
+                    ) { Text("清除识别记录") }
+                    if (captureRecent.isEmpty()) {
+                        Text(
+                            "还没有页面或银行短信识别记录。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        captureRecent.forEach { item ->
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            CaptureDiagnosticRow(item, zone)
                         }
                     }
                 }
@@ -404,6 +445,22 @@ private fun ChoiceRow(title: String, value: String, onClick: () -> Unit) {
             Text(value, color = MaterialTheme.colorScheme.primary)
         }
     }
+}
+
+@Composable
+private fun CaptureDiagnosticRow(item: CaptureDiagnostic, zone: ZoneId) {
+    Text(
+        "${DateTimeFormatters.dateTime(item.recordedAt, zone)} · ${item.source}",
+        style = MaterialTheme.typography.labelMedium,
+    )
+    if (item.ruleId != null) {
+        Text(item.ruleId, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+    }
+    Text(
+        item.outcome,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

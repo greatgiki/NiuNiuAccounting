@@ -529,6 +529,117 @@ class PaymentScreenParserTest {
         assertTrue(balanceOnly?.amountNote?.contains("余额") == true)
     }
 
+    @Test
+    fun splitCurrencySignAndDecimalNodesAreCoalesced() {
+        val splitInteger = parse(
+            BillSource.WECHAT,
+            """
+            支付成功
+            ¥
+            100
+            星巴克
+            """.trimIndent(),
+        )
+        assertEquals(10_000L, splitInteger?.amountMinor)
+        assertEquals("星巴克", splitInteger?.merchant)
+        assertFalse(splitInteger?.amountUncertain == true)
+
+        val splitSignedDecimal = parse(
+            BillSource.ALIPAY,
+            """
+            付款成功
+            -
+            ¥
+            12
+            .50
+            瑞幸咖啡
+            订单金额
+            ¥15.00
+            优惠
+            ¥2.50
+            """.trimIndent(),
+        )
+        assertEquals(1_250L, splitSignedDecimal?.amountMinor)
+        assertEquals("瑞幸咖啡", splitSignedDecimal?.merchant)
+
+        val splitDot = parse(
+            BillSource.WECHAT,
+            """
+            账单详情
+            已支付
+            ¥
+            8
+            .
+            90
+            商户名称
+            麦当劳
+            """.trimIndent(),
+        )
+        assertEquals(890L, splitDot?.amountMinor)
+        assertEquals("麦当劳", splitDot?.merchant)
+        assertEquals(CapturePage.DETAIL, splitDot?.page)
+    }
+
+    @Test
+    fun wechatServiceNoticeUsesNewestCardWhenMultipleCardsAreVisible() {
+        val parsed = parse(
+            BillSource.WECHAT,
+            """
+            服务通知
+            微信支付
+            微信支付凭证
+            付款金额
+            ¥10.00
+            收款方
+            旧商户
+            微信支付
+            微信支付凭证
+            付款金额
+            ¥
+            35
+            .80
+            收款方
+            新商户
+            支付方式
+            零钱
+            """.trimIndent(),
+        )
+        assertEquals("wechat-service-notice", parsed?.ruleId)
+        assertEquals(3_580L, parsed?.amountMinor)
+        assertEquals("新商户", parsed?.merchant)
+        assertEquals("零钱", parsed?.accountLabel)
+    }
+
+    @Test
+    fun billDetailAcceptsCommonCompletedStatusWords() {
+        val recharged = parse(
+            BillSource.ALIPAY,
+            """
+            账单详情
+            充值成功
+            充值金额
+            ¥50.00
+            交易对方
+            中国移动
+            """.trimIndent(),
+        )
+        assertEquals(CapturePage.DETAIL, recharged?.page)
+        assertEquals(5_000L, recharged?.amountMinor)
+
+        val transferred = parse(
+            BillSource.WECHAT,
+            """
+            账单详情
+            已转账
+            ¥200.00
+            收款方
+            张三
+            """.trimIndent(),
+        )
+        assertEquals(CapturePage.DETAIL, transferred?.page)
+        assertEquals(20_000L, transferred?.amountMinor)
+    }
+
     private fun parse(source: BillSource, dump: String) =
         PaymentScreenParser.parse(source, ScreenDump.parse(dump), now, zone)
 }

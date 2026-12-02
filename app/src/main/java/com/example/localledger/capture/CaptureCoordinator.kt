@@ -28,6 +28,7 @@ import com.example.localledger.domain.capture.ParsedCapture
 import com.example.localledger.domain.capture.PaymentPackages
 import com.example.localledger.domain.capture.PaymentScreenParser
 import com.example.localledger.domain.capture.ScreenNode
+import com.example.localledger.domain.capture.ScreenParseOutcome
 import com.example.localledger.domain.model.TransactionType
 import com.example.localledger.domain.time.ZoneIdProvider
 import com.example.localledger.notification.DraftNotifier
@@ -57,6 +58,7 @@ class CaptureCoordinator @Inject constructor(
     private val settingsStore: SettingsStore,
     private val completer: AiCompleter,
     private val zones: ZoneIdProvider,
+    private val diagnostics: CaptureDiagnosticsStore,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val snapshots = ScreenSnapshots()
@@ -81,25 +83,48 @@ class CaptureCoordinator @Inject constructor(
     fun flags(): CaptureFlags = flags
 
     fun snapshotOf(service: AccessibilityService, expectedPackage: String): ScreenNode? {
-        val root = try {
+        val activeRoot = try {
             service.rootInActiveWindow
         } catch (_: Exception) {
             null
-        } ?: return null
-        val activePackage = try {
-            root.packageName?.toString().orEmpty()
+        }
+        if (activeRoot != null) {
+            val activePackage = try {
+                activeRoot.packageName?.toString().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val copied = try {
+                if (activePackage == expectedPackage) snapshots.copy(activeRoot) else null
+            } finally {
+                recycle(activeRoot)
+            }
+            if (copied != null) return copied
+        }
+        val windows = try {
+            service.windows.orEmpty()
         } catch (_: Exception) {
-            ""
+            emptyList()
         }
-        if (activePackage != expectedPackage) {
-            recycle(root)
-            return null
+        for (window in windows.sortedByDescending { it.layer }) {
+            val root = try {
+                window.root
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val pkg = try {
+                root.packageName?.toString().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val copied = try {
+                if (pkg == expectedPackage) snapshots.copy(root) else null
+            } finally {
+                recycle(root)
+            }
+            if (copied != null) return copied
         }
-        return try {
-            snapshots.copy(root)
-        } finally {
-            recycle(root)
-        }
+        return null
     }
 
     fun warm() {
@@ -141,17 +166,20 @@ class CaptureCoordinator @Inject constructor(
         val source = PaymentPackages.sourceOf(packageName) ?: return
         screenJob?.cancel()
         screenJob = scope.launch {
-            val parsed = try {
+            val outcome = try {
                 withContext(Dispatchers.Default) {
-                    PaymentScreenParser.parse(source, node, System.currentTimeMillis(), zones.current())
+                    PaymentScreenParser.parseDetailed(source, node, System.currentTimeMillis(), zones.current())
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 Log.e(TAG, "页面解析失败", error)
-                null
-            } ?: return@launch
-            present(parsed)
+                ScreenParseOutcome.Ignored("解析异常")
+            }
+            when (outcome) {
+                is ScreenParseOutcome.Matched -> present(outcome.capture)
+                is ScreenParseOutcome.Ignored -> diagnostics.record(source, "未识别：${outcome.reason}")
+            }
         }
     }
 
@@ -213,30 +241,63 @@ class CaptureCoordinator @Inject constructor(
         presentMutex.withLock {
             val now = System.currentTimeMillis()
             val key = fingerprint(parsed)
-            if (key == quietKey && now < quietUntil) return
+            if (key == quietKey && now < quietUntil) {
+                diagnostics.record(parsed.source, "已静默跳过（刚忽略过）", parsed.ruleId)
+                return
+            }
             val showing = current
-            if (showing != null && samePayment(showing, parsed) && now - shownAt < CaptureDedup.WINDOW_MILLIS) return
+            if (showing != null && samePayment(showing, parsed) && now - shownAt < CaptureDedup.WINDOW_MILLIS) {
+                return
+            }
             val focus = SourceBillIntents.peekFocus()
             val sheet = bookkeeper.prepare(parsed, focus) ?: return
             val themed = sheet.copy(night = night(settingsStore.peek()))
+            val autoSaved = bookkeeper.tryAutoBook(themed)
+            if (autoSaved != null) {
+                themed.duplicateDraftId?.let { draftNotifier.cancel(it) }
+                if (focus != null) SourceBillIntents.clearFocus()
+                if (!autoSaved.already) {
+                    notifier.showAutoBooked(themed)
+                    withContext(Dispatchers.Main) {
+                        overlay.toast("已自动记下")
+                    }
+                }
+                diagnostics.record(
+                    parsed.source,
+                    if (autoSaved.already) "3分钟内已记过，跳过重复" else "已自动记账",
+                    parsed.ruleId,
+                )
+                return
+            }
+            var deferredShow = false
             withContext(Dispatchers.Main) {
                 val again = current
                 if (again != null && samePayment(again, parsed) && System.currentTimeMillis() - shownAt < CaptureDedup.WINDOW_MILLIS) {
                     return@withContext
                 }
-                reveal(themed)
+                deferredShow = reveal(themed)
             }
             themed.duplicateDraftId?.let { draftNotifier.cancel(it) }
             if (focus != null) SourceBillIntents.clearFocus()
+            diagnostics.record(
+                parsed.source,
+                if (deferredShow) "已识别，等待离开支付页弹出确认" else "已弹出确认单",
+                parsed.ruleId,
+            )
             if (themed.aiEligible) classify(themed)
         }
     }
 
-    private fun reveal(sheet: CaptureSheet) {
+    private fun reveal(sheet: CaptureSheet): Boolean {
         current = sheet
         shownAt = System.currentTimeMillis()
         val defer = OverlayDeferral.whilePaymentAppIsOpen(Build.MANUFACTURER, Build.BRAND)
-        if (defer || !attachOverlay(sheet)) hold(sheet)
+        return if (defer || !attachOverlay(sheet)) {
+            hold(sheet)
+            true
+        } else {
+            false
+        }
     }
 
     private fun hold(sheet: CaptureSheet) {
@@ -332,7 +393,6 @@ class CaptureCoordinator @Inject constructor(
                         nullStreak += 1
                         if (nullStreak >= 2) {
                             val sheet = deferred ?: return
-                            deferred = null
                             if (!attachOverlay(sheet)) openActivity()
                             return
                         }
@@ -340,11 +400,11 @@ class CaptureCoordinator @Inject constructor(
                     true -> nullStreak = 0
                     null -> Unit
                 }
-                if (watchTries < 40) main.postDelayed(this, 700)
+                if (watchTries < MAX_WATCH_TRIES) main.postDelayed(this, WATCH_INTERVAL_MS)
             }
         }
         watch = task
-        main.postDelayed(task, 700)
+        main.postDelayed(task, WATCH_INTERVAL_MS)
     }
 
     private fun stopWatch() {
@@ -355,9 +415,29 @@ class CaptureCoordinator @Inject constructor(
     private fun paymentAppVisible(): Boolean? {
         val service = serviceRef.get() ?: return null
         return try {
-            val root = service.rootInActiveWindow ?: return false
-            recycle(root)
-            true
+            val root = service.rootInActiveWindow
+            if (root != null) {
+                val pkg = try {
+                    root.packageName?.toString().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                recycle(root)
+                if (pkg in PaymentPackages.ALL) return true
+            }
+            val windows = service.windows.orEmpty()
+            for (window in windows) {
+                if (window.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val windowRoot = window.root ?: continue
+                val pkg = try {
+                    windowRoot.packageName?.toString().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                recycle(windowRoot)
+                if (pkg in PaymentPackages.ALL) return true
+            }
+            false
         } catch (_: Exception) {
             null
         }
@@ -430,5 +510,7 @@ class CaptureCoordinator @Inject constructor(
 
     private companion object {
         const val TAG = "NiuNiuCapture"
+        const val WATCH_INTERVAL_MS = 700L
+        const val MAX_WATCH_TRIES = 180
     }
 }

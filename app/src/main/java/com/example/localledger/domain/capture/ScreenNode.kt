@@ -110,7 +110,7 @@ object ScreenDump {
 }
 
 object ScreenText {
-    const val MAX_LINES = 80
+    const val MAX_LINES = 240
 
     fun lines(root: ScreenNode): List<String> {
         val out = ArrayList<String>(24)

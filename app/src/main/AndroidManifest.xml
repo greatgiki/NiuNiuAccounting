@@ -86,6 +86,12 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.LocalLedger.Biometric" />
+        <activity
+            android:name=".notification.OpenSourceBillActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.LocalLedger.Biometric" />
         <receiver
             android:name=".capture.BankSmsReceiver"
             android:exported="true"

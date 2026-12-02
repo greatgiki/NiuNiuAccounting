@@ -86,6 +86,31 @@ class CaptureNotifier @Inject constructor(
         NotificationManagerCompat.from(context).cancel(WAITING_ID)
     }
 
+    fun showAutoBooked(sheet: CaptureSheet) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureWaiting()
+        val kind = when (sheet.type) {
+            com.example.localledger.domain.model.TransactionType.INCOME -> "收入"
+            com.example.localledger.domain.model.TransactionType.TRANSFER -> "转账"
+            com.example.localledger.domain.model.TransactionType.EXPENSE -> "支出"
+        }
+        val who = sheet.merchant.ifBlank { sheet.source.label() }
+        val body = "已自动记一笔$kind ${MinorText.format(sheet.amountMinor)} · $who"
+        val notification = NotificationCompat.Builder(context, WAITING_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
+            .setContentTitle("已自动记账")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(settingsIntent())
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(context).notify(AUTO_BOOKED_ID, notification)
+    }
+
     private fun settingsIntent(): PendingIntent {
         val intent = Intent(context, com.example.localledger.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -128,5 +153,6 @@ class CaptureNotifier @Inject constructor(
         private const val WAITING_CHANNEL = "capture_waiting"
         const val STATUS_ID = 4108
         private const val WAITING_ID = 4109
+        private const val AUTO_BOOKED_ID = 4110
     }
 }

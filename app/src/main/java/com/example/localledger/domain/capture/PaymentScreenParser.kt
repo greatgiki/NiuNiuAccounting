@@ -20,6 +20,11 @@ data class ParsedCapture(
     val amountNote: String = "",
 )
 
+sealed interface ScreenParseOutcome {
+    data class Matched(val capture: ParsedCapture) : ScreenParseOutcome
+    data class Ignored(val reason: String) : ScreenParseOutcome
+}
+
 object PaymentScreenParser {
     private val decimalLine = Regex(
         """^[+＋\-－]?(?:[¥￥]\s*)?([0-9]{1,7}(?:,[0-9]{3})*\.[0-9]{1,2})\s*元?$""",
@@ -32,19 +37,28 @@ object PaymentScreenParser {
     )
 
     fun parse(source: BillSource, root: ScreenNode, now: Long, zone: ZoneId): ParsedCapture? {
-        if (source == BillSource.BANK) return null
-        val lines = ScreenText.lines(root)
-        if (lines.isEmpty()) return null
-        val joined = lines.joinToString("\n")
-        if (isPasswordPage(joined)) return null
-        val recognized = if (!isChat(lines, joined) && !isPending(joined)) {
-            parseRecognized(source, lines, joined, now, zone)
-        } else {
-            null
+        return when (val outcome = parseDetailed(source, root, now, zone)) {
+            is ScreenParseOutcome.Matched -> outcome.capture
+            is ScreenParseOutcome.Ignored -> null
         }
-        if (recognized != null) return recognized
-        if (source == BillSource.WECHAT) return WeChatServiceNotice.parse(lines, now, zone)
-        return null
+    }
+
+    fun parseDetailed(source: BillSource, root: ScreenNode, now: Long, zone: ZoneId): ScreenParseOutcome {
+        if (source == BillSource.BANK) return ScreenParseOutcome.Ignored("银行页面不使用无障碍")
+        val lines = PaymentAmounts.coalesce(ScreenText.lines(root))
+        if (lines.isEmpty()) return ScreenParseOutcome.Ignored("页面没有可读文本")
+        val joined = lines.joinToString("\n")
+        if (isPasswordPage(joined)) return ScreenParseOutcome.Ignored("密码页已跳过")
+        val primary = when {
+            isChat(lines, joined) -> ScreenParseOutcome.Ignored("聊天页已跳过")
+            isPending(joined) -> ScreenParseOutcome.Ignored("未完成订单已跳过")
+            else -> parseRecognized(source, lines, joined, now, zone)
+        }
+        if (primary is ScreenParseOutcome.Matched) return primary
+        if (source == BillSource.WECHAT) {
+            WeChatServiceNotice.parse(lines, now, zone)?.let { return ScreenParseOutcome.Matched(it) }
+        }
+        return primary
     }
 
     private fun parseRecognized(
@@ -53,31 +67,35 @@ object PaymentScreenParser {
         joined: String,
         now: Long,
         zone: ZoneId,
-    ): ParsedCapture? {
+    ): ScreenParseOutcome {
         val detail = PaymentPageRules.detailMarkers.any { marker -> marker in joined }
         val success = PaymentPageRules.successMarkers.any { marker -> marker in joined } ||
             PaymentPageRules.detailOkMarkers.any { marker -> marker in joined }
-        if (!detail && !success) return null
-        if (detail && !acceptDetail(joined)) return null
-        if (!detail && PaymentPageRules.successMarkers.none { marker -> marker in joined }) return null
-        val amount = PaymentAmounts.read(lines) ?: return null
+        if (!detail && !success) return ScreenParseOutcome.Ignored("非支付成功或账单详情页")
+        if (detail && !acceptDetail(joined)) return ScreenParseOutcome.Ignored("账单状态未完成或已关闭")
+        if (!detail && PaymentPageRules.successMarkers.none { marker -> marker in joined }) {
+            return ScreenParseOutcome.Ignored("未匹配到支付成功状态词")
+        }
+        val amount = PaymentAmounts.read(lines) ?: return ScreenParseOutcome.Ignored("未识别到页面金额")
         val page = if (detail) CapturePage.DETAIL else CapturePage.SUCCESS
         val merchant = merchant(lines).orEmpty()
         val account = labeled(lines, PaymentPageRules.accountLabels).orEmpty()
         val timeText = labeled(lines, PaymentPageRules.timeLabels).orEmpty()
         val occurredAt = PaymentTimes.parse(timeText.ifBlank { joined }, now, zone) ?: now
-        return ParsedCapture(
-            source = source,
-            page = page,
-            type = classify(joined),
-            amountMinor = amount.amountMinor,
-            merchant = merchant,
-            accountLabel = account,
-            occurredAt = occurredAt,
-            ruleId = ruleId(source, page),
-            amountUncertain = amount.uncertain,
-            amountChoices = amount.choices,
-            amountNote = amount.note,
+        return ScreenParseOutcome.Matched(
+            ParsedCapture(
+                source = source,
+                page = page,
+                type = classify(joined),
+                amountMinor = amount.amountMinor,
+                merchant = merchant,
+                accountLabel = account,
+                occurredAt = occurredAt,
+                ruleId = ruleId(source, page),
+                amountUncertain = amount.uncertain,
+                amountChoices = amount.choices,
+                amountNote = amount.note,
+            ),
         )
     }
 

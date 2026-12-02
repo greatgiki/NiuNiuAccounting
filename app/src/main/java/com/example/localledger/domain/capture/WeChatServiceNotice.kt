@@ -10,10 +10,32 @@ import java.time.ZoneId
  * Plaintext amount and merchant only. A masked amount stays on the pending draft.
  */
 object WeChatServiceNotice {
-    private val voucherLines = listOf("支付凭证", "收款到账通知", "支付成功通知", "交易提醒")
-    private val paidLabels = listOf("实付金额", "实付", "支付金额", "付款金额", "消费金额", "收款金额")
-    private val merchantLabels = listOf("商户全称", "商户名称", "商户", "商品", "交易对方", "收款方", "付款方")
-    private val accountLabels = listOf("支付方式", "付款方式", "收款方式")
+    private val voucherLines = listOf(
+        "微信支付凭证",
+        "支付凭证",
+        "扣费凭证",
+        "消费凭证",
+        "免密支付凭证",
+        "自动扣费通知",
+        "收款到账通知",
+        "支付成功通知",
+        "退款通知",
+        "交易提醒",
+    )
+    private val paidLabels = listOf(
+        "实付金额",
+        "实付",
+        "支付金额",
+        "付款金额",
+        "消费金额",
+        "扣款金额",
+        "扣费金额",
+        "收款金额",
+        "到账金额",
+        "退款金额",
+    )
+    private val merchantLabels = listOf("商户全称", "商户名称", "收款方全称", "收款方", "付款方", "交易对方", "商户", "商品说明", "商品")
+    private val accountLabels = listOf("支付方式", "付款方式", "扣款方式", "收款方式")
     private val moneyLine = Regex(
         """^[+＋\-－]?(?:[¥￥]\s*)?([0-9]{1,7}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)\s*元?$""",
     )
@@ -23,20 +45,30 @@ object WeChatServiceNotice {
 
     fun parse(lines: List<String>, now: Long, zone: ZoneId): ParsedCapture? {
         if (lines.isEmpty()) return null
-        val joined = lines.joinToString("\n")
+        val merged = PaymentAmounts.coalesce(lines)
+        val joined = merged.joinToString("\n")
         if ("微信支付" !in joined) return null
-        val voucher = lines.any { line -> voucherLines.any { marker -> line == marker || line.startsWith(marker) } }
+        val lastVoucherIndex = merged.indexOfLast { line ->
+            voucherLines.any { marker -> line == marker || line.startsWith(marker) }
+        }
+        val voucher = lastVoucherIndex >= 0
         val channel = "服务通知" in joined
         if (!voucher && !channel) return null
         if (PaymentPageRules.chatMarkers.any { marker -> marker in joined } && !voucher) return null
-        if (PaymentPageRules.pendingMarkers.any { marker -> marker in joined } &&
-            PaymentPageRules.successMarkers.none { marker -> marker in joined }
+        val cardLines = if (lastVoucherIndex > 0) {
+            merged.subList((lastVoucherIndex - 1).coerceAtLeast(0), merged.size)
+        } else {
+            merged
+        }
+        val cardJoined = cardLines.joinToString("\n")
+        if (PaymentPageRules.pendingMarkers.any { marker -> marker in cardJoined } &&
+            PaymentPageRules.successMarkers.none { marker -> marker in cardJoined }
         ) {
             return null
         }
-        if (PaymentPageRules.failedMarkers.any { marker -> marker in joined } && "退款" !in joined) return null
-        val labeled = paidLabel(lines) ?: return if (voucher) loneAmount(lines, joined, now, zone) else null
-        return capture(lines, joined, labeled.amount, labeled.income, now, zone)
+        if (PaymentPageRules.failedMarkers.any { marker -> marker in cardJoined } && "退款" !in cardJoined) return null
+        val labeled = paidLabel(cardLines) ?: return if (voucher) loneAmount(cardLines, cardJoined, now, zone) else null
+        return capture(cardLines, cardJoined, labeled.amount, labeled.income, now, zone)
     }
 
     private fun loneAmount(lines: List<String>, joined: String, now: Long, zone: ZoneId): ParsedCapture? {

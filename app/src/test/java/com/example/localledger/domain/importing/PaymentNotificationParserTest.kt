@@ -103,6 +103,34 @@ class PaymentNotificationParserTest {
         assertNull(PaymentNotificationParser.parse(BillSource.WECHAT, "张三: 晚上吃饭吗"))
     }
 
+    @Test
+    fun hiddenAmountAndPrivacyNotificationsBecomeNeedsAmountDrafts() {
+        val singleStar = PaymentNotificationParser.parse(BillSource.WECHAT, "微信支付\n你在便利店消费*元")
+        assertEquals(TransactionType.EXPENSE, singleStar?.type)
+        assertEquals(true, singleStar?.needsAmount)
+        assertEquals(true, singleStar?.maskedAmount)
+        assertEquals("便利店", singleStar?.counterparty)
+
+        val hiddenLabel = PaymentNotificationParser.parse(BillSource.ALIPAY, "支付宝\n付款金额已隐藏，点击查看详情")
+        assertEquals(TransactionType.EXPENSE, hiddenLabel?.type)
+        assertEquals(true, hiddenLabel?.needsAmount)
+        assertEquals(true, hiddenLabel?.maskedAmount)
+
+        val alipayNotice = PaymentNotificationParser.parse(BillSource.ALIPAY, "支付宝\n动账通知：你有一笔支出，点击查看详情")
+        assertEquals(TransactionType.EXPENSE, alipayNotice?.type)
+        assertEquals(true, alipayNotice?.needsAmount)
+        assertNull(alipayNotice?.amountMinor)
+
+        val wechatDetail = PaymentNotificationParser.parse(BillSource.WECHAT, "微信支付\n你有一笔消费，点击查看详情")
+        assertEquals(TransactionType.EXPENSE, wechatDetail?.type)
+        assertEquals(true, wechatDetail?.needsAmount)
+
+        val alipayPlainSpend = PaymentNotificationParser.parse(BillSource.ALIPAY, "支付宝\n动账通知：消费28.50元")
+        assertEquals(TransactionType.EXPENSE, alipayPlainSpend?.type)
+        assertEquals(2_850L, alipayPlainSpend?.amountMinor)
+        assertEquals(false, alipayPlainSpend?.needsAmount)
+    }
+
     private data class Case(
         val source: BillSource,
         val text: String,

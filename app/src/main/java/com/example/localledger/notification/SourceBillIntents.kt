@@ -1,8 +1,14 @@
 package com.example.localledger.notification
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
+import android.os.Build
 import android.service.notification.StatusBarNotification
-import com.example.localledger.domain.capture.CaptureDedup
+
+data class BillFocus(
+    val sbnKey: String,
+    val draftId: String = "",
+)
 
 /**
  * Holds the payment notification's [contentIntent] so a reminder can open that bill.
@@ -10,13 +16,14 @@ import com.example.localledger.domain.capture.CaptureDedup
  */
 object SourceBillIntents {
     private const val LIMIT = 32
+    const val FOCUS_WINDOW_MILLIS = 10 * 60 * 1000L
     private val intents = LinkedHashMap<String, PendingIntent>()
 
     @Volatile
     private var service: PaymentNotificationListenerService? = null
 
     @Volatile
-    private var focusedKey: String? = null
+    private var focused: BillFocus? = null
 
     @Volatile
     private var focusedAt: Long = 0L
@@ -49,9 +56,9 @@ object SourceBillIntents {
         }
     }
 
-    fun send(key: String): Boolean {
+    fun send(key: String, draftId: String = ""): Boolean {
         if (key.isBlank()) return false
-        focusedKey = key
+        focused = BillFocus(sbnKey = key, draftId = draftId)
         focusedAt = System.currentTimeMillis()
         val cached = synchronized(intents) { intents[key] }
         if (cached != null && fire(cached)) return true
@@ -60,22 +67,31 @@ object SourceBillIntents {
         return fire(fresh)
     }
 
-    fun peekFocus(now: Long = System.currentTimeMillis()): String? {
-        val key = focusedKey ?: return null
-        if (now - focusedAt > CaptureDedup.WINDOW_MILLIS) {
-            focusedKey = null
+    fun peekFocus(now: Long = System.currentTimeMillis()): BillFocus? {
+        val current = focused ?: return null
+        if (now - focusedAt > FOCUS_WINDOW_MILLIS) {
+            focused = null
             return null
         }
-        return key
+        return current
     }
 
     fun clearFocus() {
-        focusedKey = null
+        focused = null
     }
 
     private fun fire(intent: PendingIntent): Boolean {
         return try {
-            intent.send()
+            if (Build.VERSION.SDK_INT >= 34) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                    )
+                    .toBundle()
+                intent.send(null, 0, null, null, null, null, options)
+            } else {
+                intent.send()
+            }
             true
         } catch (_: PendingIntent.CanceledException) {
             false

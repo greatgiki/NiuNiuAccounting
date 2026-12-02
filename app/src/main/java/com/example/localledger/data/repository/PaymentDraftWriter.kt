@@ -135,7 +135,8 @@ class PaymentDraftWriter @Inject constructor(
         settings: com.example.localledger.core.storage.AppSettings,
         parsed: com.example.localledger.domain.importing.ParsedNotification,
     ): NotificationRecordResult {
-        val ledgerId = settings.currentLedgerId
+        val ledgerId = settings.captureLedgerId.ifBlank { settings.currentLedgerId }
+        if (ledgerId.isBlank()) return NotificationRecordResult.Disabled("尚未选择账本")
         val dedupKey = NotificationCapturePolicy.dedupKey(event.key, event.postTime)
         val now = clock.millis()
         val database = databaseProvider.get()
@@ -231,14 +232,32 @@ class PaymentDraftWriter @Inject constructor(
         }
         val categoryType = if (parsed.type == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
         val categories = categoryRepository.observeCategories(ledgerId, categoryType).first()
+            .filter { !it.isArchived }
         val accounts = accountRepository.observeAccounts(ledgerId).first()
+            .filter { !it.isArchived }
         val remembered = merchantCategories.findCategoryId(ledgerId, parsed.type, parsed.counterparty)
-        val categoryId = CategoryGuess.idFor(parsed.type, parsed.counterparty, categories, remembered)
+        val keywordId = com.example.localledger.domain.importing.CategoryKeywordMapper.match(parsed.type, parsed.counterparty)?.let { hit ->
+            categories.firstOrNull { it.name == hit.categoryName }?.id
+        }
+        val configuredDefaultCategory = when (parsed.type) {
+            TransactionType.EXPENSE -> settings.captureExpenseCategoryId
+            TransactionType.INCOME -> settings.captureIncomeCategoryId
+            TransactionType.TRANSFER -> ""
+        }.takeIf { id -> categories.any { it.id == id } }
+        val otherId = categories.firstOrNull { it.name == "其他" }?.id
+        val categoryId = if (parsed.type == TransactionType.TRANSFER) {
+            null
+        } else {
+            remembered ?: keywordId ?: configuredDefaultCategory ?: otherId
+        }
+        val preferredAccount = settings.captureAccountId.ifBlank {
+            settings.importAccountId(ledgerId, parsed.source.name).orEmpty()
+        }.ifBlank { settings.lastAccountIdByLedger[ledgerId].orEmpty() }
         val accountId = AccountHintMapper.suggest(
             paymentMethod = "",
             source = parsed.source,
             accounts = accounts,
-            defaultAccountId = settings.importAccountId(ledgerId, parsed.source.name),
+            defaultAccountId = preferredAccount.ifBlank { null },
         ).accountId
         val targetId = enrichId
         if (targetId != null && parsed.amountMinor != null) {
@@ -305,7 +324,7 @@ class PaymentDraftWriter @Inject constructor(
             needsAssignment = needsAssignment && !autoConfirmed,
             needsAmount = parsed.needsAmount,
             patternId = parsed.patternId,
-            openBill = parsed.maskedAmount,
+            openBill = parsed.needsAmount,
             sourceKey = event.key,
         )
     }

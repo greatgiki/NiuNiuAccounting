@@ -29,9 +29,103 @@ object PaymentAmounts {
     private val token = Regex(
         """([+＋\-－−])?\s*([¥￥]\s*)?([0-9]{1,7}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)\s*(元)?""",
     )
+    private val signOnly = Regex("""^[+＋\-－−]$""")
+    private val currencyOnly = Regex("""^[¥￥]$""")
+    private val signCurrencyOnly = Regex("""^[+＋\-－−]\s*[¥￥]$""")
+    private val unsignedInteger = Regex("""^[0-9]{1,7}(?:,[0-9]{3})*$""")
+    private val unsignedNumber = Regex("""^[0-9]{1,7}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?元?$""")
+    private val prefixedInteger = Regex("""^[+＋\-－−]?(?:[¥￥]\s*)?[0-9]{1,7}(?:,[0-9]{3})*$""")
+    private val decimalTail = Regex("""^\.[0-9]{1,2}元?$""")
+    private val fractionDigits = Regex("""^[0-9]{1,2}元?$""")
+
+    /**
+     * Merges adjacent nodes when payment UIs split currency symbol, sign, integer,
+     * and decimal digits into separate TextViews (e.g. ["-", "¥", "12", ".50"]).
+     */
+    fun coalesce(lines: List<String>): List<String> {
+        if (lines.size < 2) return lines
+        val out = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            val cur = normalize(lines[i])
+            val next = lines.getOrNull(i + 1)?.let(::normalize)
+            // Case 1: ["-", "¥", "12"] or ["-", "12.50"] or ["¥", "100"] or ["-¥", "100"]
+            if (next != null && (signOnly.matches(cur) || currencyOnly.matches(cur) || signCurrencyOnly.matches(cur))) {
+                var prefix = cur.replace(" ", "")
+                var j = i + 1
+                if (signOnly.matches(cur) && currencyOnly.matches(next)) {
+                    prefix += next
+                    j += 1
+                }
+                val num = lines.getOrNull(j)?.let(::normalize)
+                if (num != null && unsignedNumber.matches(num)) {
+                    var combined = prefix + num
+                    var consumed = j + 1
+                    // Check split decimal after integer part: ["¥", "12", ".50"] or ["¥", "12", ".", "50"]
+                    if ('.' !in num && !num.endsWith("元")) {
+                        val dec = lines.getOrNull(consumed)?.let(::normalize)
+                        if (dec != null && decimalTail.matches(dec)) {
+                            combined += dec
+                            consumed += 1
+                        } else if (dec == ".") {
+                            val frac = lines.getOrNull(consumed + 1)?.let(::normalize)
+                            if (frac != null && fractionDigits.matches(frac)) {
+                                combined += "." + frac
+                                consumed += 2
+                            }
+                        }
+                    }
+                    if (!combined.endsWith("元") && lines.getOrNull(consumed)?.let(::normalize) == "元") {
+                        combined += "元"
+                        consumed += 1
+                    }
+                    out += combined
+                    i = consumed
+                    continue
+                }
+            }
+            // Case 2: ["12", ".50"] or ["¥12", ".50"] or ["12", ".", "50"]
+            if (next != null && prefixedInteger.matches(cur)) {
+                if (decimalTail.matches(next)) {
+                    var combined = cur + next
+                    var consumed = i + 2
+                    if (!combined.endsWith("元") && lines.getOrNull(consumed)?.let(::normalize) == "元") {
+                        combined += "元"
+                        consumed += 1
+                    }
+                    out += combined
+                    i = consumed
+                    continue
+                }
+                if (next == ".") {
+                    val frac = lines.getOrNull(i + 2)?.let(::normalize)
+                    if (frac != null && fractionDigits.matches(frac)) {
+                        var combined = "$cur.$frac"
+                        var consumed = i + 3
+                        if (!combined.endsWith("元") && lines.getOrNull(consumed)?.let(::normalize) == "元") {
+                            combined += "元"
+                            consumed += 1
+                        }
+                        out += combined
+                        i = consumed
+                        continue
+                    }
+                }
+            }
+            // Case 3: ["100", "元"] or ["12.50", "元"]
+            if (next == "元" && (unsignedNumber.matches(cur) || prefixedInteger.matches(cur)) && !cur.endsWith("元")) {
+                out += cur + "元"
+                i += 2
+                continue
+            }
+            out += lines[i]
+            i += 1
+        }
+        return out
+    }
 
     fun read(lines: List<String>): Reading? {
-        val hits = collect(lines)
+        val hits = collect(coalesce(lines))
         if (hits.isEmpty()) return null
         val usable = hits.filter { it.tier != TIER_IGNORED }
         if (usable.isEmpty()) {

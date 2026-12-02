@@ -153,13 +153,12 @@ class DraftNotifier @Inject constructor(
     }
 
     private fun pendingOpenBill(draftId: String, sourceKey: String): PendingIntent {
-        val intent = Intent(context, DraftActionReceiver::class.java).apply {
-            action = DraftActionReceiver.ACTION_OPEN_BILL
-            setPackage(context.packageName)
-            putExtra(DraftActionReceiver.EXTRA_DRAFT_ID, draftId)
-            putExtra(DraftActionReceiver.EXTRA_SBN_KEY, sourceKey)
+        val intent = Intent(context, OpenSourceBillActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(OpenSourceBillActivity.EXTRA_DRAFT_ID, draftId)
+            putExtra(OpenSourceBillActivity.EXTRA_SBN_KEY, sourceKey)
         }
-        return PendingIntent.getBroadcast(
+        return PendingIntent.getActivity(
             context,
             (DraftActionReceiver.ACTION_OPEN_BILL + sourceKey).hashCode(),
             intent,

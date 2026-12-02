@@ -105,7 +105,19 @@ object PaymentNotificationPatterns {
             id = "wechat-pay-success-amount",
             source = BillSource.WECHAT,
             type = TransactionType.EXPENSE,
-            regex = Regex("""支付成功\s*$money"""),
+            regex = Regex("""支付成功\s*[,，]?\s*$money"""),
+        ),
+        NotificationPattern(
+            id = "wechat-spent-amount",
+            source = BillSource.WECHAT,
+            type = TransactionType.EXPENSE,
+            regex = Regex("""(?:消费|实付(?:金额)?|扣款|扣费)\s*:?\s*$money"""),
+        ),
+        NotificationPattern(
+            id = "wechat-refund-amount",
+            source = BillSource.WECHAT,
+            type = TransactionType.INCOME,
+            regex = Regex("""退款(?:成功|到账|金额)?\s*:?\s*$money"""),
         ),
         NotificationPattern(
             id = "alipay-scan-received",
@@ -144,6 +156,12 @@ object PaymentNotificationPatterns {
             regex = Regex("""支付宝成功收款\s*$money"""),
         ),
         NotificationPattern(
+            id = "alipay-income-general",
+            source = BillSource.ALIPAY,
+            type = TransactionType.INCOME,
+            regex = Regex("""(?:收款到账|退款成功|退款到账|收入|入账)\s*[,，:]?\s*$money"""),
+        ),
+        NotificationPattern(
             id = "alipay-paid",
             source = BillSource.ALIPAY,
             type = TransactionType.EXPENSE,
@@ -153,13 +171,13 @@ object PaymentNotificationPatterns {
             id = "alipay-pay-success",
             source = BillSource.ALIPAY,
             type = TransactionType.EXPENSE,
-            regex = Regex("""付款成功\s*[,，]?\s*$money"""),
+            regex = Regex("""(?:付款成功|支付成功)\s*[,，]?\s*$money"""),
         ),
         NotificationPattern(
             id = "alipay-you-paid",
             source = BillSource.ALIPAY,
             type = TransactionType.EXPENSE,
-            regex = Regex("""你已付款\s*$money"""),
+            regex = Regex("""(?:你已付款|你已支付|已支付|实付(?:金额)?|支出|消费|扣款)\s*:?\s*$money"""),
         ),
     )
 
@@ -168,25 +186,25 @@ object PaymentNotificationPatterns {
             id = "wechat-income-no-amount",
             source = BillSource.WECHAT,
             type = TransactionType.INCOME,
-            regex = Regex("""微信收款助手|微信支付收款|收款到账|收款金额|已收款"""),
+            regex = Regex("""微信收款助手|微信支付收款|收款到账|收款金额|收款通知|入账通知|退款通知|已收款|微信支付[\s\S]{0,40}?(?:收款|入账|退款|到账)"""),
         ),
         AmountlessPattern(
             id = "wechat-expense-no-amount",
             source = BillSource.WECHAT,
             type = TransactionType.EXPENSE,
-            regex = Regex("""微信支付凭证|支付成功|付款金额|你已支付|已支付|向.{1,40}?付款"""),
+            regex = Regex("""微信支付凭证|支付凭证|支付成功|付款成功|付款金额|你已支付|已支付|已扣款|扣费通知|扣款通知|免密支付|交易提醒|向.{1,40}?付款|微信支付[\s\S]{0,40}?(?:消费|支出|扣款|扣费|付款|支付|一笔|账单|详情|凭证)"""),
         ),
         AmountlessPattern(
             id = "alipay-income-no-amount",
             source = BillSource.ALIPAY,
             type = TransactionType.INCOME,
-            regex = Regex("""成功收款|收款成功|向你付款|通过扫码向你付款|收钱码"""),
+            regex = Regex("""成功收款|收款成功|收款到账|收款通知|入账通知|退款成功|退款通知|向你付款|通过扫码向你付款|收钱码|一笔收入|一笔收款"""),
         ),
         AmountlessPattern(
             id = "alipay-expense-no-amount",
             source = BillSource.ALIPAY,
             type = TransactionType.EXPENSE,
-            regex = Regex("""成功付款|付款成功|你已付款|你已支付"""),
+            regex = Regex("""成功付款|付款成功|支付成功|扣款成功|消费成功|交易成功|你已付款|你已支付|动账通知|交易提醒|付款通知|消费提醒|支出提醒|账单通知|免密支付|自动扣款|余额变动|一笔支出|一笔消费|一笔付款|金额已隐藏"""),
         ),
     )
 
@@ -204,15 +222,15 @@ object PaymentNotificationPatterns {
 
 object PaymentNotificationParser {
     private const val AMOUNTLESS_HEAD = 240
-    private val maskBody = """[*＊∗]{2,}(?:\.[*＊∗]{1,2})?"""
-    private val maskedAt = Regex("""在\s*([^\s，,。:：*＊∗]{1,30}?)\s*消费\s*(?:[¥￥]\s*)?$maskBody""")
-    private val maskedTo = Regex("""向\s*([^\s，,。:：*＊∗]{1,30}?)\s*(?:付款|支付)\s*(?:[¥￥]\s*)?$maskBody""")
-    private val maskedMerchant = Regex("""(?:商户|商家|收款方|付款方)[:：]\s*([^\s，,。*＊∗]{1,30})""")
+    private val maskBody = """[*＊∗•·●]{1,6}(?:\.[*＊∗•·●]{1,2})?"""
+    private val maskedAt = Regex("""在\s*([^\s，,。:：*＊∗•·●]{1,30}?)\s*消费\s*(?:[¥￥]\s*)?$maskBody""")
+    private val maskedTo = Regex("""向\s*([^\s，,。:：*＊∗•·●]{1,30}?)\s*(?:付款|支付)\s*(?:[¥￥]\s*)?$maskBody""")
+    private val maskedMerchant = Regex("""(?:商户|商家|收款方|付款方)[:：]\s*([^\s，,。*＊∗•·●]{1,30})""")
     private val maskedExpense = Regex(
-        """(?:消费金额|付款金额|支付金额|实付金额|实付|消费|付款|支付|支出|扣款)\s*[:：]?\s*(?:[¥￥]\s*)?$maskBody""",
+        """(?:(?:消费金额|付款金额|支付金额|实付金额|实付|消费|付款|支付|支出|扣款|扣费)\s*[:：]?\s*(?:[¥￥]\s*)?$maskBody|(?:消费|付款|支付|交易|支出)?金额\s*已隐藏)""",
     )
     private val maskedIncome = Regex(
-        """(?:收款金额|收款|入账|退款)\s*[:：]?\s*(?:[¥￥]\s*)?$maskBody""",
+        """(?:(?:收款金额|收款|入账|退款)\s*[:：]?\s*(?:[¥￥]\s*)?$maskBody|(?:收款|入账|退款)金额\s*已隐藏)""",
     )
 
     fun parse(source: BillSource, text: String): ParsedNotification? {

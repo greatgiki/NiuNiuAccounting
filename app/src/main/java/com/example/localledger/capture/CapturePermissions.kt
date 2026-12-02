@@ -19,6 +19,15 @@ fun Context.openAccessibilitySettings(): Boolean {
     return tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
 }
 
+fun Context.openAppDetailsSettings(): Boolean {
+    return tryStart(
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "package:$packageName".toUri(),
+        ),
+    )
+}
+
 fun Context.openOverlaySettings(): Boolean {
     val direct = Intent(
         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
